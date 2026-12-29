@@ -8,6 +8,7 @@ from rbac import scope_sql
 
 TEMPLATE = r'''<style>
 .h5-analysis .analysis-intro{margin:4px 0 14px;color:#6f827b;font-size:12px;line-height:1.6}
+.h5-analysis .analysis-filter{display:flex;gap:8px;align-items:end;margin:10px 0 12px}.h5-analysis .analysis-filter label{flex:1;color:#58736a;font-size:11px}.h5-analysis .analysis-filter select,.h5-analysis .analysis-filter button{box-sizing:border-box;width:100%;margin-top:4px;padding:9px;border:1px solid #dbe6e0;border-radius:8px;background:white;color:#173b30}.h5-analysis .analysis-filter button{width:auto;background:#08734e;color:white;border:0;padding:9px 18px}
 .h5-analysis .metric-block{margin-top:12px;padding:12px;border:1px solid #edf1ef;border-radius:11px;background:#fff}
 .h5-analysis .metric-block h3{margin:0 0 10px;font-size:15px;color:#173b30}
 .h5-analysis .metric-current{background:#eaf4ee;border-radius:9px;padding:11px 12px;margin-bottom:8px}
@@ -30,7 +31,8 @@ TEMPLATE = r'''<style>
 .h5-analysis .analysis-note{font-size:10px;color:#71847d;margin:7px 0 0;line-height:1.5}
 </style>
 <section class="panel h5-analysis"><div class="section-title">经营分析</div>
-<p class="analysis-intro">按上方日期和机构筛选口径拆分指标；每个板块展示当前区间、前一等长周期、上个月同期和区间趋势。</p>
+<p class="analysis-intro">按上方日期和机构范围统计，选择一个指标查看区间对比和每日趋势。</p>
+<form class="analysis-filter" method="get" action="/h5"><input type="hidden" name="start" value="{{start}}"><input type="hidden" name="end" value="{{end}}"><input type="hidden" name="city" value="{{city}}"><input type="hidden" name="county" value="{{county}}"><input type="hidden" name="branch" value="{{branch}}"><label>分析指标<select name="analysis_metric">{% for option in metric_options %}<option value="{{option.key}}" {% if option.key==selected_metric %}selected{% endif %}>{{option.name}}</option>{% endfor %}</select></label><button type="submit">分析</button></form>
 {% for block in blocks %}<article class="metric-block"><h3>{{block.name}}分析</h3>
 <div class="metric-current"><span>当前区间（{{current_label}}）</span><strong>{{block.current}} <small>{{block.unit}}</small></strong></div>
 <div class="period-grid"><div class="period-card"><span>上个周期<br>{{previous_label}}</span><strong>{{block.previous}} {{block.unit}}</strong><small>变化 {{block.prev_delta}} · {{block.prev_rate}}</small></div><div class="period-card"><span>上个月周期<br>{{month_label}}</span><strong>{{block.month}} {{block.unit}}</strong><small>变化 {{block.month_delta}} · {{block.month_rate}}</small></div></div>
@@ -54,7 +56,8 @@ def _previous_window(start, end):
 
 
 def build_analysis(c, start, end, city, county, branch, permissions,
-                   trade_view, trade_amount_view, profit_amount_view, inventory_view):
+                   trade_view, trade_amount_view, profit_amount_view, inventory_view,
+                   selected_metric='new_merchants'):
     previous_start, previous_end = _previous_window(start, end)
     month_start, month_end = _shift_month(start), _shift_month(end)
     windows = {
@@ -82,6 +85,11 @@ def build_analysis(c, start, end, city, county, branch, permissions,
     visible = [(key, name, unit, scope_key) for key, name, unit, enabled, scope_key in definitions if enabled]
     if not visible:
         return ''
+    metric_options = [{'key': key, 'name': name} for key, name, unit, scope_key in visible]
+    visible_keys = {item['key'] for item in metric_options}
+    if selected_metric not in visible_keys:
+        selected_metric = visible[0][0]
+    visible = [item for item in visible if item[0] == selected_metric]
 
     def where(module, columns):
         clauses, args = [], []
@@ -229,4 +237,7 @@ def build_analysis(c, start, end, city, county, branch, permissions,
         previous_label=f'{previous_start} 至 {previous_end}',
         month_label=f'{month_start} 至 {month_end}',
         day_count=day_count,
+        metric_options=metric_options,
+        selected_metric=selected_metric,
+        start=start, end=end, city=city or '', county=county or '', branch=branch or '',
     )
