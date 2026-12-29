@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Runtime data and uploads
+data/
+uploads/
+logs/
+backups/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+
+# Credentials and session material
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_ed25519*
+authorized_keys
+
+# Browser and machine-specific state
+*-chrome/
+*-profile/
+playwright/.cache/
