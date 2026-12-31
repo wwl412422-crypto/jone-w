@@ -1,0 +1,95 @@
+name: PostalData Production Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postaldata-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Validate deployment secrets
+        env:
+          HOST: ${{ secrets.POSTALDATA_HOST }}
+          USER: ${{ secrets.POSTALDATA_USER }}
+          SSH_KEY: ${{ secrets.POSTALDATA_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.POSTALDATA_KNOWN_HOSTS }}
+          DEPLOY_PATH: ${{ secrets.POSTALDATA_DEPLOY_PATH }}
+          SERVICE: ${{ secrets.POSTALDATA_SERVICE }}
+          HEALTH_URL: ${{ secrets.POSTALDATA_HEALTH_URL }}
+        run: |
+          set -eu
+          for name in HOST USER SSH_KEY KNOWN_HOSTS DEPLOY_PATH SERVICE HEALTH_URL; do
+            eval "value=\${$name}"
+            if [ -z "$value" ]; then echo "::error::Missing GitHub secret POSTALDATA_${name}"; exit 1; fi
+          done
+          case "$DEPLOY_PATH" in /*) ;; *) echo "::error::POSTALDATA_DEPLOY_PATH must be absolute"; exit 1;; esac
+          [ "$DEPLOY_PATH" != "/" ] || { echo "::error::Refusing to deploy to /"; exit 1; }
+      - name: Prepare SSH
+        env:
+          SSH_KEY: ${{ secrets.POSTALDATA_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.POSTALDATA_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Create source archive
+        run: |
+          git archive --format=tar.gz --output=postaldata-source.tar.gz HEAD
+      - name: Upload source archive
+        env:
+          HOST: ${{ secrets.POSTALDATA_HOST }}
+          USER: ${{ secrets.POSTALDATA_USER }}
+        run: scp -i ~/.ssh/id_ed25519 -o BatchMode=yes postaldata-source.tar.gz "$USER@$HOST:/tmp/postaldata-source-${GITHUB_SHA}.tar.gz"
+      - name: Backup and deploy on server
+        env:
+          HOST: ${{ secrets.POSTALDATA_HOST }}
+          USER: ${{ secrets.POSTALDATA_USER }}
+          DEPLOY_PATH: ${{ secrets.POSTALDATA_DEPLOY_PATH }}
+          SERVICE: ${{ secrets.POSTALDATA_SERVICE }}
+          HEALTH_URL: ${{ secrets.POSTALDATA_HEALTH_URL }}
+          BACKUP_DIR: ${{ secrets.POSTALDATA_BACKUP_DIR }}
+        run: |
+          set -eu
+          ssh -i ~/.ssh/id_ed25519 -o BatchMode=yes "$USER@$HOST" \
+            "DEPLOY_PATH='$DEPLOY_PATH' SERVICE='$SERVICE' HEALTH_URL='$HEALTH_URL' BACKUP_DIR='${BACKUP_DIR:-/var/backups/postaldata}' SHA='$GITHUB_SHA' bash -s" <<'REMOTE'
+          set -euo pipefail
+          case "$DEPLOY_PATH" in /*) ;; *) exit 20;; esac
+          [ "$DEPLOY_PATH" != "/" ] || exit 21
+          mkdir -p "$DEPLOY_PATH" "$BACKUP_DIR"
+          stamp=$(date -u +%Y%m%dT%H%M%SZ)
+          backup="$BACKUP_DIR/postaldata-$stamp.tar.gz"
+          if [ -d "$DEPLOY_PATH" ] && [ -n "$(find "$DEPLOY_PATH" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
+            tar -czf "$backup" -C "$(dirname "$DEPLOY_PATH")" "$(basename "$DEPLOY_PATH")"
+          fi
+          archive="/tmp/postaldata-source-$SHA.tar.gz"
+          [ -s "$archive" ]
+          tar -xzf "$archive" -C "$DEPLOY_PATH"
+          rm -f "$archive"
+          sudo systemctl restart "$SERVICE"
+          if ! curl --fail --silent --show-error --max-time 15 "$HEALTH_URL" >/dev/null; then
+            echo "Health check failed; restoring previous source snapshot."
+            if [ -f "$backup" ]; then
+              find "$DEPLOY_PATH" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+              tar -xzf "$backup" -C "$(dirname "$DEPLOY_PATH")"
+              sudo systemctl restart "$SERVICE" || true
+            fi
+            exit 22
+          fi
+          REMOTE
+      - name: Cleanup SSH material
+        if: always()
+        run: rm -f ~/.ssh/id_ed25519 ~/.ssh/known_hosts postaldata-source.tar.gz
