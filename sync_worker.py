@@ -33,7 +33,21 @@ def sync_once():
         now = datetime.now(ZoneInfo('Asia/Shanghai'))
         target_day = now.date() - timedelta(days=1 if now.hour >= 3 else 2)
         periods = []
-        if target_day >= first_day:
+        requested_period = os.environ.get('JL_RETRY_PERIOD', '').strip()
+        if requested_period:
+            try:
+                requested_day = date.fromisoformat(requested_period)
+            except ValueError:
+                logging.error('Invalid manual retry period: %r', requested_period)
+                return
+            if requested_day < first_day or requested_day > now.date():
+                logging.error('Manual retry period is outside the configured range: %s', requested_period)
+                return
+            enqueue(connection, requested_day)
+            periods = [row[0] for row in connection.execute(
+                "SELECT period FROM jl_batch WHERE period=? AND period<>'full'", (requested_period,)
+            )]
+        elif target_day >= first_day:
             # Automatic runs are deliberately T-1 only; never enqueue/backfill
             # the historical interval from sync_first_day.
             enqueue(connection, target_day)

@@ -9,7 +9,7 @@ from engine import rebuild, report, valid_merchant_id, ns30_serials
 from storage import ROOT as P, DB, db, initialize, process_lock
 from manual_inventory_status import read_status, current_status, update_status
 from flask import send_file
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 import re
 from urllib.parse import urlencode
@@ -222,10 +222,22 @@ def upload():
   if request.form.get('action') == 'retry_sync' or (request.form.get('period') and 'kind' not in request.form):
    from jl_sync import retry
    period = request.form.get('period', '')
+   try:
+    date.fromisoformat(period)
+   except (TypeError, ValueError):
+    abort(400)
    with closing(db()) as c:
     if not c.execute('SELECT 1 FROM jl_batch WHERE period=?', (period,)).fetchone():
      abort(404)
     retry(c, period)
+   env=os.environ.copy(); env['JL_RETRY_PERIOD']=period
+   flags=getattr(subprocess,'CREATE_NO_WINDOW',0)
+   try:
+    subprocess.Popen([sys.executable, str(P/'sync_worker.py')], cwd=str(P), env=env,
+                     creationflags=flags, close_fds=True)
+   except Exception as exc:
+    with closing(db()) as c:
+     c.execute('UPDATE jl_batch SET error=? WHERE period=?', ('后台启动失败：'+str(exc)[:150], period))
    return redirect('/upload#merchant-sync')
   try:
    k=int(request.form['kind']); assert 0<=k<6
@@ -1127,12 +1139,10 @@ def upload_page(msg):
        FROM jl_batch b LEFT JOIN jl_task t ON t.period=b.period
        GROUP BY b.period
        ORDER BY CASE WHEN b.period='full' THEN 1 ELSE 0 END ASC, date(b.period) DESC""").fetchall()
-  # 页面只保留最近 10 个商户日期批次；原始采集任务和断点仍保存在 jl_batch/jl_task 中，
-  # 因此不会因页面限额而丢失可恢复的采集数据。首次全量作为独立汇总行保留。
+  # 页面只显示最近 10 个日期批次；全量批次不作为可操作的采集批次展示。
   dated = [row for row in rows if row['period'] != 'full'][:10]
-  full = [row for row in rows if row['period'] == 'full']
   rows = [dict(row, progress=(round(row['done'] * 100 / row['total']) if row['total'] else 0))
-          for row in dated + full]
+          for row in dated]
   details = c.execute("""SELECT count(*) AS total,
        count(nullif(trim(manager),'')) AS managers,
        count(CASE WHEN serials NOT IN ('','[]') THEN 1 END) AS serials
@@ -1143,7 +1153,7 @@ def upload_page(msg):
  <p role="status">{{msg}}</p>
  <section id="merchant-sync">
  <h3>商户信息表自动获取</h3>
- <p>首次全量获取；日期批次按商户日期从新到旧展示。每日北京时间 03:00 处理 T-1，停机后补排遗漏批次，列表分页从已保存的断点续传。</p>
+ <p>按商户日期分批采集，失败后可在对应日期行重新采集。每日北京时间 03:00 处理 T-1；列表分页从已保存的断点续传。</p>
  <p>自动获取完成后会同步写入“商户信息”页面；页面批次记录最多保留最近10个商户日期，历史原始上传数据仍可在上传记录中追溯。</p>
  <p class="muted">支持存量导入；商户号需为 12-18 位纯数字且按商户号去重；兼容“银行客户经理名称”和“归属营业所(银行客户经理)”字段。缺少归属网点或机身号的记录仅保留在上传记录，不进入商户信息页面；同一商户多个机身号并行保留。</p>
  <p>嘉联授权会话：<strong>
